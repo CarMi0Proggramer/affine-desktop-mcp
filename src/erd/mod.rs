@@ -1,13 +1,14 @@
 //! High-level ERD tool: entities with columns → native AFFiNE shapes + connectors.
 //! Builds a `CreateDiagram` internally so layout, upsert and storage are reused.
 mod style;
+mod table_body;
 
 use crate::canvas::{Anchor, CreateDiagram, Direction, Edge, Endpoint, Node, Routing};
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-pub use style::{EntityStyle, ErdLayout, RelationshipStyle};
+pub use style::{BodyLayout, EntityStyle, ErdLayout, RelationshipStyle};
 use style::{ResolvedEntityStyle, resolve_relationship};
 
 /// A single column inside an ERD entity.
@@ -165,9 +166,12 @@ pub struct CreateErd {
 
 /// Separator drawn between columns and indexes in the body.
 const INDEX_SEPARATOR: &str = "────────";
+/// Shape limit for one ERD; table bodies emit one shape per cell.
+const MAX_ERD_SHAPES: usize = 5_000;
 
-fn column_line(col: &Column) -> String {
-    let tags: Vec<&str> = [
+/// PK/FK/UQ/IX tags of a column, in display order.
+fn column_tags(col: &Column) -> Vec<&'static str> {
+    [
         (col.primary_key, "PK"),
         (col.foreign_key, "FK"),
         (col.unique, "UQ"),
@@ -175,25 +179,33 @@ fn column_line(col: &Column) -> String {
     ]
     .into_iter()
     .filter_map(|(on, tag)| on.then_some(tag))
-    .collect();
-    let mut line = if tags.is_empty() {
+    .collect()
+}
+
+/// Type with its "?" (nullable), " AI" (auto-increment) and " = default" suffixes.
+fn type_text(col: &Column) -> String {
+    let mut text = col.data_type.clone();
+    if col.nullable {
+        text.push('?');
+    }
+    if col.auto_increment {
+        text.push_str(" AI");
+    }
+    if let Some(default) = &col.default_value {
+        text.push_str(" = ");
+        text.push_str(default);
+    }
+    text
+}
+
+fn column_line(col: &Column) -> String {
+    let tags = column_tags(col);
+    let name = if tags.is_empty() {
         col.name.clone()
     } else {
         format!("{} {}", tags.join(","), col.name)
     };
-    line.push_str("  ");
-    line.push_str(&col.data_type);
-    if col.nullable {
-        line.push('?');
-    }
-    if col.auto_increment {
-        line.push_str(" AI");
-    }
-    if let Some(default) = &col.default_value {
-        line.push_str(" = ");
-        line.push_str(default);
-    }
-    line
+    format!("{name}  {}", type_text(col))
 }
 
 fn index_line(index: &Index) -> String {
@@ -406,9 +418,30 @@ fn validate(params: &CreateErd) -> Result<HashMap<&str, usize>> {
     Ok(index)
 }
 
-/// Header and body shapes of one entity at `origin`.
-fn entity_nodes(entity: &Entity, style: &ResolvedEntityStyle, origin: [f64; 2]) -> [Node; 2] {
-    let lines = body_lines(entity);
+/// Body height: text bodies grow per line; table bodies always fit every row.
+fn body_height(entity: &Entity, style: &ResolvedEntityStyle) -> f64 {
+    match style.body_layout {
+        BodyLayout::Text => style.body_height_for(body_lines(entity).len()),
+        BodyLayout::Table => {
+            let rows = table_body::row_count(entity);
+            style
+                .body_height_for(rows)
+                .max(rows as f64 * style.row_height)
+        }
+    }
+}
+
+/// Header and body shapes of one entity at `origin`, plus the cells of a table body.
+fn entity_nodes(
+    entity: &Entity,
+    style: &ResolvedEntityStyle,
+    origin: [f64; 2],
+) -> Result<Vec<Node>> {
+    let body_origin = [origin[0], origin[1] + style.header_height];
+    let text = match style.body_layout {
+        BodyLayout::Text => body_lines(entity).join("\n"),
+        BodyLayout::Table => String::new(),
+    };
     let header = Node {
         id: format!("{}-header", entity.id),
         text: entity.name.clone(),
@@ -428,10 +461,10 @@ fn entity_nodes(entity: &Entity, style: &ResolvedEntityStyle, origin: [f64; 2]) 
     };
     let body = Node {
         id: format!("{}-body", entity.id),
-        size: Some([style.width, style.body_height_for(lines.len())]),
-        text: lines.join("\n"),
+        size: Some([style.width, body_height(entity, style)]),
+        text,
         shape: style.shape,
-        position: Some([origin[0], origin[1] + style.header_height]),
+        position: Some(body_origin),
         style: style.shape_style,
         fill_color: Some(style.body_fill.clone()),
         stroke_color: Some(style.body_border.clone()),
@@ -443,7 +476,11 @@ fn entity_nodes(entity: &Entity, style: &ResolvedEntityStyle, origin: [f64; 2]) 
         text_padding: Some(style.body_padding),
         stroke_width: Some(style.border_width),
     };
-    [header, body]
+    let mut nodes = vec![header, body];
+    if style.body_layout == BodyLayout::Table {
+        nodes.extend(table_body::cells(entity, style, body_origin)?);
+    }
+    Ok(nodes)
 }
 
 /// Connector between two entity bodies (bodies are taller than headers).
@@ -488,19 +525,23 @@ pub fn into_diagram(params: CreateErd) -> Result<CreateDiagram> {
         .iter()
         .zip(&styles)
         .map(|(entity, style)| {
-            let body = style.body_height_for(body_lines(entity).len());
-            [style.width, style.header_height + body]
+            [
+                style.width,
+                style.header_height + body_height(entity, style),
+            ]
         })
         .collect();
     let positions = entity_positions(&params, &sizes, &index);
 
-    let nodes = params
-        .entities
-        .iter()
-        .zip(&styles)
-        .zip(positions)
-        .flat_map(|((entity, style), origin)| entity_nodes(entity, style, origin))
-        .collect();
+    let mut nodes = Vec::new();
+    for ((entity, style), origin) in params.entities.iter().zip(&styles).zip(positions) {
+        nodes.extend(entity_nodes(entity, style, origin)?);
+    }
+    ensure!(
+        nodes.len() <= MAX_ERD_SHAPES,
+        "ERD needs {} shapes; at most {MAX_ERD_SHAPES} are supported (use fewer entities/columns or the text body layout)",
+        nodes.len()
+    );
     let edges = params
         .relationships
         .iter()
@@ -514,6 +555,7 @@ pub fn into_diagram(params: CreateErd) -> Result<CreateDiagram> {
         nodes,
         edges,
         direction: params.direction,
+        max_nodes: MAX_ERD_SHAPES,
     })
 }
 

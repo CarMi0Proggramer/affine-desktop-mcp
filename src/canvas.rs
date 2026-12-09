@@ -252,6 +252,17 @@ pub struct CreateDiagram {
     /// Cyclic diagrams must explicitly position every node.
     #[serde(default)]
     pub direction: Direction,
+    /// Shape limit for this call; internal generators (the ERD tool) may raise it.
+    #[serde(skip, default = "default_max_nodes")]
+    #[schemars(skip)]
+    pub max_nodes: usize,
+}
+
+/// Shapes accepted per call by the public diagram/canvas tools.
+pub const DEFAULT_MAX_NODES: usize = 200;
+
+fn default_max_nodes() -> usize {
+    DEFAULT_MAX_NODES
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -318,9 +329,13 @@ pub struct CreateCanvas {
 }
 
 pub fn validate(nodes: &[Node], edges: &[Edge]) -> Result<()> {
+    validate_with_limit(nodes, edges, DEFAULT_MAX_NODES)
+}
+
+pub fn validate_with_limit(nodes: &[Node], edges: &[Edge], max_nodes: usize) -> Result<()> {
     ensure!(
-        nodes.len() <= 200 && edges.len() <= 500,
-        "At most 200 nodes and 500 edges per call"
+        nodes.len() <= max_nodes && edges.len() <= 500,
+        "At most {max_nodes} nodes and 500 edges per call"
     );
     let mut ids = HashSet::new();
     for (id, text) in nodes
@@ -464,7 +479,16 @@ pub fn next_index(last: Option<&str>) -> Result<String> {
 }
 
 pub fn layout(nodes: &[Node], edges: &[Edge], direction: Direction) -> Result<Vec<[f64; 4]>> {
-    validate(nodes, edges)?;
+    layout_with_limit(nodes, edges, direction, DEFAULT_MAX_NODES)
+}
+
+pub fn layout_with_limit(
+    nodes: &[Node],
+    edges: &[Edge],
+    direction: Direction,
+    max_nodes: usize,
+) -> Result<Vec<[f64; 4]>> {
+    validate_with_limit(nodes, edges, max_nodes)?;
     ensure!(!nodes.is_empty(), "A diagram requires at least one node");
     let indices: HashMap<_, _> = nodes
         .iter()

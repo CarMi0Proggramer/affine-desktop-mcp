@@ -7,6 +7,22 @@ use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+/// How an entity body presents its columns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BodyLayout {
+    /// One text shape listing every column on its own line (default).
+    #[default]
+    Text,
+    /// A grid of native cells per column: keys · name · type, with PK/FK badge fills.
+    Table,
+}
+
+/// Width of the key column used when none is configured.
+const DEFAULT_KEY_COLUMN_WIDTH: f64 = 56.0;
+/// Narrowest name/type cell; native shapes cannot be smaller.
+const MIN_CELL_WIDTH: f64 = 20.0;
+
 /// Appearance and sizing of entity tables (header shape + body shape).
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -55,6 +71,21 @@ pub struct EntityStyle {
     pub header_padding: Option<[f64; 2]>,
     /// Body padding [vertical, horizontal] (0..100 each); default [8, 12].
     pub body_padding: Option<[f64; 2]>,
+    /// `text` (default) or `table`: one row per column split into key, name and type cells.
+    pub body_layout: Option<BodyLayout>,
+    /// Table layout: width of the PK/FK key column (20..1000); default 56.
+    pub key_column_width: Option<f64>,
+    /// Table layout: width of the name column (20..10000); default half of what the key
+    /// column leaves. The type column takes the remaining width.
+    pub name_column_width: Option<f64>,
+    /// Table layout: cell grid line color.
+    pub grid_color: Option<Color>,
+    /// Table layout: key cell fill for primary keys.
+    pub primary_key_fill_color: Option<Color>,
+    /// Table layout: key cell fill for foreign keys (when not also a primary key).
+    pub foreign_key_fill_color: Option<Color>,
+    /// Table layout: key cell text color.
+    pub key_text_color: Option<Color>,
 }
 
 /// Appearance of relationship connectors.
@@ -116,6 +147,13 @@ pub struct ResolvedEntityStyle {
     pub body_vertical_align: TextVerticalAlign,
     pub header_padding: [f64; 2],
     pub body_padding: [f64; 2],
+    pub body_layout: BodyLayout,
+    pub key_column_width: f64,
+    pub name_column_width: Option<f64>,
+    pub grid_color: Color,
+    pub primary_key_fill: Color,
+    pub foreign_key_fill: Color,
+    pub key_text: Color,
 }
 
 fn theme(light: &str, dark: &str) -> Color {
@@ -172,7 +210,33 @@ impl ResolvedEntityStyle {
                 .unwrap_or(TextVerticalAlign::Top),
             header_padding: pick(&e.header_padding, &d.header_padding).unwrap_or([8.0, 12.0]),
             body_padding: pick(&e.body_padding, &d.body_padding).unwrap_or([8.0, 12.0]),
+            body_layout: pick(&e.body_layout, &d.body_layout).unwrap_or_default(),
+            key_column_width: pick(&e.key_column_width, &d.key_column_width)
+                .unwrap_or(DEFAULT_KEY_COLUMN_WIDTH),
+            name_column_width: pick(&e.name_column_width, &d.name_column_width),
+            grid_color: pick(&e.grid_color, &d.grid_color)
+                .unwrap_or_else(|| theme("#cbd5e1", "#334155")),
+            primary_key_fill: pick(&e.primary_key_fill_color, &d.primary_key_fill_color)
+                .unwrap_or_else(|| theme("#dbeafe", "#1e3a8a")),
+            foreign_key_fill: pick(&e.foreign_key_fill_color, &d.foreign_key_fill_color)
+                .unwrap_or_else(|| theme("#dcfce7", "#14532d")),
+            key_text: pick(&e.key_text_color, &d.key_text_color)
+                .unwrap_or_else(|| theme("#1e3a5f", "#e2e8f0")),
         }
+    }
+
+    /// Table layout widths [key, name, type]; every cell keeps the native minimum width.
+    pub fn table_column_widths(&self) -> Result<[f64; 3]> {
+        let key = self.key_column_width;
+        let name = self.name_column_width.unwrap_or((self.width - key) / 2.0);
+        let rest = self.width - key - name;
+        ensure!(
+            name >= MIN_CELL_WIDTH && rest >= MIN_CELL_WIDTH,
+            "Table layout needs width ≥ keyColumnWidth + nameColumnWidth + {MIN_CELL_WIDTH} \
+             (width {}, keyColumnWidth {key}, nameColumnWidth {name})",
+            self.width
+        );
+        Ok([key, name, rest])
     }
 
     /// Body height from its line count unless a fixed height was requested.
@@ -219,7 +283,17 @@ impl EntityStyle {
         in_range(self.header_height, 20.0..=10_000.0, "headerHeight")?;
         in_range(self.row_height, 4.0..=1_000.0, "rowHeight")?;
         in_range(self.body_height, 20.0..=10_000.0, "bodyHeight")?;
-        in_range(self.min_body_height, 20.0..=10_000.0, "minBodyHeight")
+        in_range(self.min_body_height, 20.0..=10_000.0, "minBodyHeight")?;
+        in_range(
+            self.key_column_width,
+            MIN_CELL_WIDTH..=1_000.0,
+            "keyColumnWidth",
+        )?;
+        in_range(
+            self.name_column_width,
+            MIN_CELL_WIDTH..=10_000.0,
+            "nameColumnWidth",
+        )
     }
 }
 
