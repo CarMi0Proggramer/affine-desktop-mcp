@@ -72,6 +72,23 @@ pub enum Endpoint {
     Triangle,
 }
 
+/// Font weight for the shape label.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FontWeight {
+    #[default]
+    Normal,
+    Bold,
+}
+impl FontWeight {
+    fn native(self) -> &'static str {
+        match self {
+            Self::Normal => "400",
+            Self::Bold => "700",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TextAlign {
@@ -168,12 +185,19 @@ pub struct Node {
     pub text_color: Option<Color>,
     /// Label font size (8..72), defaults to 20.
     pub font_size: Option<f64>,
+    /// Font weight for the label; defaults to normal (400).
+    #[serde(default)]
+    pub font_weight: FontWeight,
     /// Horizontal text alignment; defaults to center.
     #[serde(default)]
     pub text_align: TextAlign,
     /// Vertical text alignment; defaults to center.
     #[serde(default)]
     pub text_vertical_align: TextVerticalAlign,
+    /// Inner padding [vertical, horizontal] in pixels; defaults to [10, 20]. Each value 0..=100.
+    pub text_padding: Option<[f64; 2]>,
+    /// Border width in pixels (0..=20); defaults to 2.
+    pub stroke_width: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -195,6 +219,15 @@ pub struct Edge {
     /// Defaults to an arrow at the target.
     pub end_endpoint: Option<Endpoint>,
     pub stroke_color: Option<Color>,
+    /// Stroke width in pixels (1..=20); defaults to 2.
+    pub stroke_width: Option<f64>,
+    /// When true, renders a dashed line instead of solid; defaults to false.
+    #[serde(default)]
+    pub stroke_dash: bool,
+    /// Label text color; defaults to the theme label color.
+    pub label_color: Option<Color>,
+    /// Label font size (8..72); defaults to 16.
+    pub label_font_size: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
@@ -343,6 +376,22 @@ pub fn validate(nodes: &[Node], edges: &[Edge]) -> Result<()> {
                 "Node dimensions must be 20..10000"
             );
         }
+        if let Some(padding) = node.text_padding {
+            ensure!(
+                padding
+                    .iter()
+                    .all(|v| v.is_finite() && (0.0..=100.0).contains(v)),
+                "textPadding values must be 0..=100: {}",
+                node.id
+            );
+        }
+        if let Some(width) = node.stroke_width {
+            ensure!(
+                width.is_finite() && (0.0..=20.0).contains(&width),
+                "Node strokeWidth must be 0..=20: {}",
+                node.id
+            );
+        }
     }
     for edge in edges {
         ensure!(
@@ -351,6 +400,21 @@ pub fn validate(nodes: &[Node], edges: &[Edge]) -> Result<()> {
         );
         if let Some(color) = &edge.stroke_color {
             color.validate()?;
+        }
+        if let Some(w) = edge.stroke_width {
+            ensure!(
+                w.is_finite() && (1.0..=20.0).contains(&w),
+                "strokeWidth must be 1..=20"
+            );
+        }
+        if let Some(color) = &edge.label_color {
+            color.validate()?;
+        }
+        if let Some(size) = edge.label_font_size {
+            ensure!(
+                size.is_finite() && (8.0..=72.0).contains(&size),
+                "labelFontSize must be 8..72"
+            );
         }
     }
     Ok(())
@@ -526,7 +590,9 @@ pub fn shape_props(node: &Node, bounds: [f64; 4]) -> Value {
     };
     let horizontal_align = node.text_align.native();
     let vertical_align = node.text_vertical_align.native();
-    
+    let font_weight = node.font_weight.native();
+    let padding = node.text_padding.unwrap_or([10.0, 20.0]);
+
     json!({
         "type":"shape", "xywh":serde_json::to_string(&bounds).unwrap(),
         "shapeType":shape, "radius":radius, "filled":true,
@@ -534,11 +600,11 @@ pub fn shape_props(node: &Node, bounds: [f64; 4]) -> Value {
         "fillColor":themed(&node.fill_color,"#eef2ff","#1e293b"),
         "strokeColor":themed(&node.stroke_color,"#475569","#94a3b8"),
         "color":themed(&node.text_color,"#172554","#e2e8f0"),
-        "strokeWidth":2, "strokeStyle":"solid", "roughness":1.4, "rotate":0,
+        "strokeWidth":node.stroke_width.unwrap_or(2.0), "strokeStyle":"solid", "roughness":1.4, "rotate":0,
         "fontFamily":"blocksuite:surface:Inter", "fontSize":node.font_size.unwrap_or(20.0),
-        "fontStyle":"normal", "fontWeight":"400", "textAlign":horizontal_align,
+        "fontStyle":"normal", "fontWeight":font_weight, "textAlign":horizontal_align,
         "textHorizontalAlign":horizontal_align, "textVerticalAlign":vertical_align, "textResizing":1,
-        "padding":[10,20], "maxWidth":false, "text":node.text
+        "padding":[padding[0],padding[1]], "maxWidth":false, "text":node.text
     })
 }
 
@@ -560,14 +626,14 @@ pub fn edge_props(edge: &Edge, source: [f64; 4], target: [f64; 4]) -> Value {
         "type":"connector", "source":{"id":edge.source,"position":edge.source_anchor.unwrap_or(facing).position()},
         "target":{"id":edge.target,"position":edge.target_anchor.unwrap_or(facing.opposite()).position()},
         "mode":match edge.routing {Routing::Straight => 0, Routing::Orthogonal => 1, Routing::Curve => 2},
-        "stroke":themed(&edge.stroke_color,"#475569","#94a3b8"), "strokeWidth":2,
-        "strokeStyle":"solid", "rough":false, "roughness":1.4,
+        "stroke":themed(&edge.stroke_color,"#475569","#94a3b8"), "strokeWidth":edge.stroke_width.unwrap_or(2.0),
+        "strokeStyle":if edge.stroke_dash { "dash" } else { "solid" }, "rough":false, "roughness":1.4,
         "frontEndpointStyle":edge.start_endpoint.native(),
         "rearEndpointStyle":edge.end_endpoint.as_ref().unwrap_or(&Endpoint::Arrow).native(),
         "labelDisplay":true,"labelOffset":{"distance":0.5,"anchor":"center"},
         "labelConstraints":{"hasMaxWidth":true,"maxWidth":280},
-        "labelStyle":{"color":{"light":"#172554","dark":"#e2e8f0"},
-            "fontFamily":"blocksuite:surface:Inter","fontSize":16,"fontStyle":"normal","fontWeight":"400","textAlign":"center"},
+        "labelStyle":{"color":themed(&edge.label_color,"#172554","#e2e8f0"),
+            "fontFamily":"blocksuite:surface:Inter","fontSize":edge.label_font_size.unwrap_or(16.0),"fontStyle":"normal","fontWeight":"400","textAlign":"center"},
         "text":edge.text
     })
 }
@@ -820,8 +886,11 @@ mod tests {
             stroke_color: None,
             text_color: None,
             font_size: None,
+            font_weight: FontWeight::Normal,
             text_align: TextAlign::Center,
             text_vertical_align: TextVerticalAlign::Center,
+            text_padding: None,
+            stroke_width: None,
         }
     }
 
@@ -858,10 +927,7 @@ mod tests {
 
     #[test]
     fn text_align_serializes_correctly() {
-        assert_eq!(
-            serde_json::to_string(&TextAlign::Left).unwrap(),
-            "\"left\""
-        );
+        assert_eq!(serde_json::to_string(&TextAlign::Left).unwrap(), "\"left\"");
         assert_eq!(
             serde_json::to_string(&TextAlign::Center).unwrap(),
             "\"center\""
@@ -894,7 +960,10 @@ mod tests {
         let json = r#"{"id":"n4","text":"hello"}"#;
         let node: Node = serde_json::from_str(json).unwrap();
         assert!(matches!(node.text_align, TextAlign::Center));
-        assert!(matches!(node.text_vertical_align, TextVerticalAlign::Center));
+        assert!(matches!(
+            node.text_vertical_align,
+            TextVerticalAlign::Center
+        ));
     }
 
     #[test]
