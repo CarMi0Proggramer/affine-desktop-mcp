@@ -71,6 +71,42 @@ pub enum Endpoint {
     Diamond,
     Triangle,
 }
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+impl TextAlign {
+    fn native(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TextVerticalAlign {
+    Top,
+    #[default]
+    Center,
+    Bottom,
+}
+impl TextVerticalAlign {
+    fn native(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Center => "center",
+            Self::Bottom => "bottom",
+        }
+    }
+}
 impl Endpoint {
     fn native(&self) -> &'static str {
         match self {
@@ -132,6 +168,12 @@ pub struct Node {
     pub text_color: Option<Color>,
     /// Label font size (8..72), defaults to 20.
     pub font_size: Option<f64>,
+    /// Horizontal text alignment; defaults to center.
+    #[serde(default)]
+    pub text_align: TextAlign,
+    /// Vertical text alignment; defaults to center.
+    #[serde(default)]
+    pub text_vertical_align: TextVerticalAlign,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -482,6 +524,9 @@ pub fn shape_props(node: &Node, bounds: [f64; 4]) -> Value {
         Shape::Diamond => ("diamond", 0.0),
         Shape::Triangle => ("triangle", 0.0),
     };
+    let horizontal_align = node.text_align.native();
+    let vertical_align = node.text_vertical_align.native();
+    
     json!({
         "type":"shape", "xywh":serde_json::to_string(&bounds).unwrap(),
         "shapeType":shape, "radius":radius, "filled":true,
@@ -491,8 +536,8 @@ pub fn shape_props(node: &Node, bounds: [f64; 4]) -> Value {
         "color":themed(&node.text_color,"#172554","#e2e8f0"),
         "strokeWidth":2, "strokeStyle":"solid", "roughness":1.4, "rotate":0,
         "fontFamily":"blocksuite:surface:Inter", "fontSize":node.font_size.unwrap_or(20.0),
-        "fontStyle":"normal", "fontWeight":"400", "textAlign":"center",
-        "textHorizontalAlign":"center", "textVerticalAlign":"center", "textResizing":1,
+        "fontStyle":"normal", "fontWeight":"400", "textAlign":horizontal_align,
+        "textHorizontalAlign":horizontal_align, "textVerticalAlign":vertical_align, "textResizing":1,
         "padding":[10,20], "maxWidth":false, "text":node.text
     })
 }
@@ -761,5 +806,102 @@ mod tests {
             assert!(!message.contains("repairMissingIds=true"));
             assert!(message.contains("Ungroup in AFFiNE first"));
         }
+    }
+
+    fn make_node(id: &str) -> Node {
+        Node {
+            id: id.to_string(),
+            text: "test".to_string(),
+            shape: Shape::Rect,
+            position: Some([0.0, 0.0]),
+            size: Some([260.0, 120.0]),
+            style: Style::General,
+            fill_color: None,
+            stroke_color: None,
+            text_color: None,
+            font_size: None,
+            text_align: TextAlign::Center,
+            text_vertical_align: TextVerticalAlign::Center,
+        }
+    }
+
+    #[test]
+    fn shape_props_default_alignment_is_center() {
+        let node = make_node("n1");
+        let props = shape_props(&node, [0.0, 0.0, 260.0, 120.0]);
+        assert_eq!(props["textAlign"], "center");
+        assert_eq!(props["textHorizontalAlign"], "center");
+        assert_eq!(props["textVerticalAlign"], "center");
+    }
+
+    #[test]
+    fn shape_props_left_top_alignment() {
+        let mut node = make_node("n2");
+        node.text_align = TextAlign::Left;
+        node.text_vertical_align = TextVerticalAlign::Top;
+        let props = shape_props(&node, [0.0, 0.0, 260.0, 120.0]);
+        assert_eq!(props["textAlign"], "left");
+        assert_eq!(props["textHorizontalAlign"], "left");
+        assert_eq!(props["textVerticalAlign"], "top");
+    }
+
+    #[test]
+    fn shape_props_right_bottom_alignment() {
+        let mut node = make_node("n3");
+        node.text_align = TextAlign::Right;
+        node.text_vertical_align = TextVerticalAlign::Bottom;
+        let props = shape_props(&node, [0.0, 0.0, 260.0, 120.0]);
+        assert_eq!(props["textAlign"], "right");
+        assert_eq!(props["textHorizontalAlign"], "right");
+        assert_eq!(props["textVerticalAlign"], "bottom");
+    }
+
+    #[test]
+    fn text_align_serializes_correctly() {
+        assert_eq!(
+            serde_json::to_string(&TextAlign::Left).unwrap(),
+            "\"left\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TextAlign::Center).unwrap(),
+            "\"center\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TextAlign::Right).unwrap(),
+            "\"right\""
+        );
+    }
+
+    #[test]
+    fn text_vertical_align_serializes_correctly() {
+        assert_eq!(
+            serde_json::to_string(&TextVerticalAlign::Top).unwrap(),
+            "\"top\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TextVerticalAlign::Center).unwrap(),
+            "\"center\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TextVerticalAlign::Bottom).unwrap(),
+            "\"bottom\""
+        );
+    }
+
+    #[test]
+    fn node_deserializes_with_text_align_omitted() {
+        // When textAlign/textVerticalAlign are absent, defaults kick in.
+        let json = r#"{"id":"n4","text":"hello"}"#;
+        let node: Node = serde_json::from_str(json).unwrap();
+        assert!(matches!(node.text_align, TextAlign::Center));
+        assert!(matches!(node.text_vertical_align, TextVerticalAlign::Center));
+    }
+
+    #[test]
+    fn node_deserializes_with_text_align_explicit() {
+        let json = r#"{"id":"n5","text":"hello","textAlign":"left","textVerticalAlign":"top"}"#;
+        let node: Node = serde_json::from_str(json).unwrap();
+        assert!(matches!(node.text_align, TextAlign::Left));
+        assert!(matches!(node.text_vertical_align, TextVerticalAlign::Top));
     }
 }
